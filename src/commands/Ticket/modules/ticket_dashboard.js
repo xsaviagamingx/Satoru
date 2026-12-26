@@ -25,9 +25,10 @@ import { getGuildTicketStats } from '../../../utils/database/tickets.js';
 import { getUserTicketCount } from '../../../services/ticket.js';
 import {
     getTicketPanelStatus,
-    messageHasButtonCustomId,
+    messageHasPanelMarker,
     formatPanelStatusField,
 } from '../../../utils/panelStatus.js';
+import { buildTicketPanel, MENU_ID, DEFAULT_INTRO, DEFAULT_PLACEHOLDER } from '../../../utils/ticket/ticketPanel.js';
 import { startDashboardSession } from '../../../utils/dashboardSession.js';
 
 function buildButtonRow(guildConfig, guildId, disabled = false, panelStatus = null) {
@@ -79,23 +80,6 @@ async function persistPanelMessageId(client, guildId, guildConfig, messageId) {
     }
 }
 
-function buildPanelEmbed(config) {
-    return new EmbedBuilder()
-        .setTitle('Support Tickets')
-        .setDescription(config.ticketPanelMessage || 'Click the button below to create a support ticket.')
-        .setColor(getColor('info'));
-}
-
-function buildPanelButtonRow(config) {
-    return new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-            .setCustomId('create_ticket')
-            .setLabel(config.ticketButtonLabel || 'Create Ticket')
-            .setStyle(ButtonStyle.Primary)
-            .setEmoji('📩'),
-    );
-}
-
 async function repostTicketPanel(client, guild, guildConfig, guildId) {
     const channel = await guild.channels.fetch(guildConfig.ticketPanelChannelId).catch(() => null);
     if (!channel) {
@@ -106,11 +90,7 @@ async function repostTicketPanel(client, guild, guildConfig, guildId) {
         );
     }
 
-    const sentPanel = await channel.send({
-        embeds: [buildPanelEmbed(guildConfig)],
-        components: [buildPanelButtonRow(guildConfig)],
-    });
-
+    const sentPanel = await channel.send(buildTicketPanel(guildConfig));
     await persistPanelMessageId(client, guildId, guildConfig, sentPanel.id);
     return sentPanel;
 }
@@ -135,9 +115,9 @@ function buildDashboardEmbed(config, guild, panelStatus = null, ticketStats = nu
     const closedCategoryChannel = config.ticketClosedCategoryId ? guild.channels.cache.get(config.ticketClosedCategoryId) : null;
     const closedCategory = closedCategoryChannel ? closedCategoryChannel.toString() : '`Not set`';
 
-    const rawMsg = config.ticketPanelMessage || 'Click the button below to create a support ticket.';
+    const rawMsg = config.ticketMenuIntro || DEFAULT_INTRO;
     const panelMsg = `\`${rawMsg.length > 60 ? rawMsg.substring(0, 60) + '…' : rawMsg}\``;
-    const btnLabel = `\`${config.ticketButtonLabel || 'Create Ticket'}\``;
+    const btnLabel = `\`${config.ticketMenuPlaceholder || DEFAULT_PLACEHOLDER}\``;
 
     let panelStatusValue = formatPanelStatusField(panelStatus);
 
@@ -160,7 +140,7 @@ function buildDashboardEmbed(config, guild, panelStatus = null, ticketStats = nu
             { name: 'Closed Tickets Category', value: closedCategory, inline: true },
             { name: '\u200B', value: '\u200B', inline: true },
             { name: 'Panel Message', value: panelMsg, inline: false },
-            { name: 'Button Label', value: btnLabel, inline: true },
+            { name: 'Menu Placeholder', value: btnLabel, inline: true },
             { name: 'Max Tickets/User', value: String(config.maxTicketsPerUser || 3), inline: true },
             { name: 'DM on Close', value: config.dmOnClose !== false ? 'Enabled' : 'Disabled', inline: true },
             { name: 'Ticket Logs Channel', value: ticketLogsChannel, inline: true },
@@ -181,12 +161,12 @@ function buildSelectMenu(guildId) {
         .addOptions(
             new StringSelectMenuOptionBuilder()
                 .setLabel('Edit Panel Message')
-                .setDescription('Change the message displayed on the ticket creation panel')
+                .setDescription('Edit the introduction above the three ticket categories')
                 .setValue('panel_message')
                 .setEmoji('📝'),
             new StringSelectMenuOptionBuilder()
-                .setLabel('Edit Button Label')
-                .setDescription('Change the label on the Create Ticket button')
+                .setLabel('Edit Menu Placeholder')
+                .setDescription('Change the prompt shown before a category is chosen')
                 .setValue('button_label')
                 .setEmoji('🏷️'),
             new StringSelectMenuOptionBuilder()
@@ -244,10 +224,7 @@ async function updateLivePanel(client, guild, config, guildId) {
         }
         if (!panelStatus.exists || !panelStatus.message) return false;
 
-        await panelStatus.message.edit({
-            embeds: [buildPanelEmbed(config)],
-            components: [buildPanelButtonRow(config)],
-        });
+        await panelStatus.message.edit(buildTicketPanel(config, panelStatus.message));
         return true;
     } catch (error) {
         logger.warn('Failed to update live ticket panel:', error.message);
@@ -354,13 +331,12 @@ async function handlePanelMessage(selectInteraction, rootInteraction, guildConfi
                     .setLabel('Panel Message')
                     .setStyle(TextInputStyle.Paragraph)
                     .setValue(
-                        guildConfig.ticketPanelMessage ||
-                            'Click the button below to create a support ticket.',
+                        guildConfig.ticketMenuIntro || DEFAULT_INTRO,
                     )
                     .setMaxLength(2000)
                     .setMinLength(1)
                     .setRequired(true)
-                    .setPlaceholder('Click the button below to create a support ticket.'),
+                    .setPlaceholder(DEFAULT_INTRO),
             ),
         );
 
@@ -376,24 +352,24 @@ async function handlePanelMessage(selectInteraction, rootInteraction, guildConfi
 
     if (!submitted) return;
 
+    await submitted.deferReply({ flags: MessageFlags.Ephemeral });
     const newMessage = submitted.fields.getTextInputValue('panel_msg_input').trim();
-    guildConfig.ticketPanelMessage = newMessage;
+    guildConfig.ticketMenuIntro = newMessage || DEFAULT_INTRO;
     await setGuildConfig(client, guildId, guildConfig);
 
     const panelUpdated = await updateLivePanel(client, rootInteraction.guild, guildConfig, guildId);
 
-    await submitted.reply({
+    await submitted.editReply({
         embeds: [
             successEmbed(
                 '✅ Panel Message Updated',
                 `The panel message has been updated.${
                     panelUpdated
                         ? '\nThe live ticket panel has also been refreshed.'
-                        : '\n> **Note:** The live panel could not be located. Use **Repost Panel** on the dashboard to restore it.'
+                        : '\n> **Note:** Could not update the panel. If missing, use **Repost Panel**. Otherwise check Satoru’s channel and file permissions.'
                 }`,
             ),
         ],
-        flags: MessageFlags.Ephemeral,
     });
 
     await refreshDashboard(rootInteraction, guildConfig, guildId, client);
@@ -402,18 +378,18 @@ async function handlePanelMessage(selectInteraction, rootInteraction, guildConfi
 async function handleButtonLabel(selectInteraction, rootInteraction, guildConfig, guildId, client) {
     const modal = new ModalBuilder()
         .setCustomId('ticket_cfg_btn_label')
-        .setTitle('🏷️ Edit Button Label')
+        .setTitle('🏷️ Edit Menu Placeholder')
         .addComponents(
             new ActionRowBuilder().addComponents(
                 new TextInputBuilder()
                     .setCustomId('btn_label_input')
-                    .setLabel('Button Label (max 80 characters)')
+                    .setLabel('Menu Placeholder (max 80 characters)')
                     .setStyle(TextInputStyle.Short)
-                    .setValue(guildConfig.ticketButtonLabel || 'Create Ticket')
+                    .setValue(guildConfig.ticketMenuPlaceholder || DEFAULT_PLACEHOLDER)
                     .setMaxLength(80)
                     .setMinLength(1)
                     .setRequired(true)
-                    .setPlaceholder('Create Ticket'),
+                    .setPlaceholder(DEFAULT_PLACEHOLDER),
             ),
         );
 
@@ -429,24 +405,24 @@ async function handleButtonLabel(selectInteraction, rootInteraction, guildConfig
 
     if (!submitted) return;
 
+    await submitted.deferReply({ flags: MessageFlags.Ephemeral });
     const newLabel = submitted.fields.getTextInputValue('btn_label_input').trim();
-    guildConfig.ticketButtonLabel = newLabel;
+    guildConfig.ticketMenuPlaceholder = newLabel || DEFAULT_PLACEHOLDER;
     await setGuildConfig(client, guildId, guildConfig);
 
     const panelUpdated = await updateLivePanel(client, rootInteraction.guild, guildConfig, guildId);
 
-    await submitted.reply({
+    await submitted.editReply({
         embeds: [
             successEmbed(
-                '✅ Button Label Updated',
-                `Button label changed to \`${newLabel}\`.${
+                '✅ Menu Placeholder Updated',
+                `Menu placeholder changed to \`${newLabel}\`.${
                     panelUpdated
-                        ? '\nThe live ticket panel button has also been updated.'
-                        : '\n> **Note:** The live panel could not be located. Use **Repost Panel** on the dashboard to restore it.'
+                        ? '\nThe live ticket menu has also been updated.'
+                        : '\n> **Note:** Could not update the panel. If missing, use **Repost Panel**. Otherwise check Satoru’s channel and file permissions.'
                 }`,
             ),
         ],
-        flags: MessageFlags.Ephemeral,
     });
 
     await refreshDashboard(rootInteraction, guildConfig, guildId, client);
@@ -487,6 +463,10 @@ async function handleStaffRole(selectInteraction, rootInteraction, guildConfig, 
         await roleInteraction.deferUpdate();
         const role = roleInteraction.roles.first();
 
+        if (!role || role.id === guildId) {
+            await roleInteraction.followUp({ content: 'Choose a private staff role instead of @everyone.', flags: MessageFlags.Ephemeral });
+            return;
+        }
         guildConfig.ticketStaffRoleId = role.id;
         await setGuildConfig(client, guildId, guildConfig);
 
@@ -953,6 +933,8 @@ async function handleDeleteSystem(btnInteraction, rootInteraction, guildConfig, 
         'ticketClosedCategoryId',
         'ticketPanelMessage',
         'ticketButtonLabel',
+        'ticketMenuIntro',
+        'ticketMenuPlaceholder',
         'maxTicketsPerUser',
         'dmOnClose',
     ];
@@ -969,7 +951,7 @@ async function handleDeleteSystem(btnInteraction, rootInteraction, guildConfig, 
                     const messages = await panelChannel.messages.fetch({ limit: 50 }).catch(() => null);
                     if (messages) {
                         const found = messages.find(
-                            m => m.author.id === client.user.id && messageHasButtonCustomId(m, 'create_ticket'),
+                            m => m.author.id === client.user.id && messageHasPanelMarker(m, { buttonCustomId: 'create_ticket', selectCustomId: MENU_ID }),
                         );
                         if (found) await found.delete().catch(() => {});
                     }

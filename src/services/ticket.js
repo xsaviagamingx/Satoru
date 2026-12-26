@@ -16,6 +16,7 @@ import { createEmbed, errorEmbed } from '../utils/embeds.js';
 import { logTicketEvent } from '../utils/ticket/ticketLogging.js';
 import { createError, ErrorTypes } from '../utils/errorHandler.js';
 import { ensureTypedServiceError, wrapServiceBoundary } from '../utils/serviceErrorBoundary.js';
+import { ticketTopic } from '../utils/ticket/ticketPanel.js';
 import { PRIORITY_MAP } from '../utils/helpers.js';
 const TICKET_DELETE_DELAY_MS = 3000;
 const TICKET_DELETE_DELAY_SECONDS = Math.floor(TICKET_DELETE_DELAY_MS / 1000);
@@ -79,10 +80,14 @@ export const getUserTicketCount = wrapServiceBoundary(async function getUserTick
   context: {},
 });
 
-export async function createTicket(guild, member, categoryId, reason = 'No reason provided', priority = 'none') {
+export async function createTicket(guild, member, categoryId, reason = 'No reason provided', priority = 'none', topicId = null) {
   try {
     const config = await getGuildConfig(guild.client, guild.id);
     const ticketConfig = config.tickets || {};
+    const topic = ticketTopic(topicId);
+    if (config.ticketStaffRoleId === guild.id) {
+      ticketUserError('Invalid staff role', 'Please ask staff to check the ticket staff role.', ErrorTypes.CONFIGURATION);
+    }
     
     const maxTicketsPerUser = config.maxTicketsPerUser ?? 3;
     const currentTicketCount = await getUserTicketCount(guild.id, member.id);
@@ -116,9 +121,13 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
       });
     }
     
+    if (categoryId && !category) category = await guild.channels.fetch(categoryId).catch(() => null);
+    if (category?.type !== ChannelType.GuildCategory) {
+      ticketUserError('Missing ticket category', 'Please ask staff to check the open tickets category.', ErrorTypes.CONFIGURATION);
+    }
     const ticketNumber = await getNextTicketNumber(guild.id);
     
-    let channelName = `ticket-${ticketNumber}`;
+    let channelName = `${topic?.id || "ticket"}-${ticketNumber}`;
     
     if (priority !== 'none') {
       const priorityInfo = PRIORITY_MAP[priority];
@@ -135,6 +144,16 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
         {
           id: guild.id,
           deny: [PermissionFlagsBits.ViewChannel],
+        },
+        {
+          id: guild.client.user.id,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+          ],
         },
         {
           id: member.id,
@@ -165,6 +184,7 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
       status: 'open',
       claimedBy: null,
       priority: priority || 'none',
+      ...(topic ? { topic: topic.id } : {}),
       reason,
     };
     
@@ -173,8 +193,8 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
     const priorityInfo = PRIORITY_MAP[priority] || PRIORITY_MAP.none;
     
     const embed = createEmbed({
-      title: `Ticket #${ticketNumber}`,
-      description: `${member.toString()}, thanks for creating a ticket!\n\n**Reason:** ${reason}\n**Priority:** ${priorityInfo.emoji} ${priorityInfo.label}`,
+      title: `Ticket #${ticketNumber}${topic ? " · " + topic.label : ""}`,
+      description: `${member.toString()}, ${topic?.welcome || "thanks for creating a ticket!"}\n\n**Reason:** ${reason}\n**Priority:** ${priorityInfo.emoji} ${priorityInfo.label}`,
       color: priorityInfo.color,
       fields: [
         { name: 'Status', value: '🟢 Open', inline: true },
@@ -220,7 +240,7 @@ export async function createTicket(guild, member, categoryId, reason = 'No reaso
         ticketNumber: ticketNumber,
         userId: member.id,
         executorId: member.id,
-        reason: reason,
+        reason: topic ? `[${topic.label}] ${reason}` : reason,
         priority: priority || 'none',
         metadata: {
           channelId: channel.id,
@@ -241,6 +261,7 @@ export async function closeTicket(channel, closer, reason = 'No reason provided'
     const ticketData = requireTicket(await getTicketData(channel.guild.id, channel.id), channel);
     
     const config = await getGuildConfig(channel.client, channel.guild.id);
+    const topic = ticketTopic(ticketData.topic);
     const dmOnClose = config.dmOnClose !== false;
     const closedCategoryId = config.ticketClosedCategoryId || null;
     let movedToClosedCategory = false;
@@ -402,7 +423,7 @@ components: []
         ticketNumber: ticketData.id,
         userId: ticketData.userId,
         executorId: closer.id,
-        reason: reason,
+        reason: topic ? `[${topic.label}] ${reason}` : reason,
         metadata: {
           dmSent: dmOnClose,
           closedAt: ticketData.closedAt,

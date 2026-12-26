@@ -7,6 +7,7 @@ import { logger } from '../utils/logger.js';
 import { InteractionHelper } from '../utils/interactionHelper.js';
 import { checkRateLimit } from '../utils/rateLimiter.js';
 import { replyUserError, ErrorTypes, handleInteractionError, createError } from '../utils/errorHandler.js';
+import { ticketTopic } from '../utils/ticket/ticketPanel.js';
 import { getTicketPermissionContext } from '../utils/ticket/ticketPermissions.js';
 
 function escapeHtml(text) {
@@ -150,31 +151,41 @@ const createTicketHandler = {
   }
 };
 
+// Prevent concurrent submissions from bypassing the per-user limit in this bot process.
+const creating = new Set();
 const createTicketModalHandler = {
   name: 'create_ticket_modal',
-  async execute(interaction, client) {
+  async execute(interaction, client, args = []) {
     try {
       if (!(await ensureGuildContext(interaction))) return;
 
       const deferSuccess = await InteractionHelper.safeDefer(interaction, { flags: MessageFlags.Ephemeral });
       if (!deferSuccess) return;
       
-      const reason = interaction.fields.getTextInputValue('reason');
-      const config = await getGuildConfig(client, interaction.guildId);
-      const categoryId = config.ticketCategoryId || null;
-      
-      const { channel } = await createTicket(
-        interaction.guild,
-        interaction.member,
-        categoryId,
-        reason
-      );
-      await interaction.editReply({
-        embeds: [successEmbed(
-          'Ticket Created',
-          `Your ticket has been created in ${channel}!`
-        )]
-      });
+      const topic = ticketTopic(args[0]);
+      if (args.length && (!topic || args.length !== 1)) {
+        return interaction.editReply('Please select a category again from the ticket panel.');
+      }
+      const reason = interaction.fields.getTextInputValue('reason').trim();
+      if (!reason) return interaction.editReply('Please reopen the form and describe your request.');
+      const key = interaction.guildId + ':' + interaction.user.id;
+      if (creating.has(key)) return interaction.editReply('Your ticket is already being created.');
+      creating.add(key);
+      try {
+        const config = await getGuildConfig(client, interaction.guildId);
+        if (topic && (config.ticketPanelChannelId !== interaction.channelId ||
+          (config.ticketPanelMessageId && config.ticketPanelMessageId !== interaction.message?.id))) {
+          return await interaction.editReply('This panel is out of date. Please use the current Open Ticket panel.');
+        }
+        const { channel } = await createTicket(
+          interaction.guild, interaction.member, config.ticketCategoryId || null, reason, 'none', topic?.id
+        );
+        await interaction.editReply({
+          embeds: [successEmbed('Ticket Created', `Your ticket has been created in ${channel}!`)]
+        });
+      } finally {
+        creating.delete(key);
+      }
     } catch (error) {
       await handleInteractionError(interaction, error, { type: 'button', handler: 'ticket', customId: interaction.customId });
     }

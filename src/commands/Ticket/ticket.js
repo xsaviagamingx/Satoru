@@ -1,11 +1,12 @@
 import { getColor } from '../../config/bot.js';
-import { SlashCommandBuilder, PermissionFlagsBits, PermissionsBitField, ChannelType, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } from 'discord.js';
-import { createEmbed, successEmbed, infoEmbed, warningEmbed } from '../../utils/embeds.js';
+import { SlashCommandBuilder, PermissionFlagsBits, ChannelType, MessageFlags } from 'discord.js';
+import { createEmbed, successEmbed } from '../../utils/embeds.js';
 import { getGuildConfig, setGuildConfig } from '../../services/config/guildConfig.js';
 import { InteractionHelper } from '../../utils/interactionHelper.js';
 import { logger } from '../../utils/logger.js';
 import { handleInteractionError, replyUserError, ErrorTypes } from '../../utils/errorHandler.js';
 
+import { buildTicketPanel, DEFAULT_INTRO, DEFAULT_PLACEHOLDER } from '../../utils/ticket/ticketPanel.js';
 import ticketConfig from './modules/ticket_dashboard.js';
 
 export default {
@@ -21,7 +22,7 @@ export default {
                 )
                 .addChannelOption((option) =>
                     option
-.setName("panel_channel")
+                        .setName("panel_channel")
                         .setDescription(
                             "The channel where the ticket panel will be sent.",
                         )
@@ -31,17 +32,17 @@ export default {
 
                 .addStringOption((option) =>
                     option
-                        .setName("panel_message")
+                        .setName("panel_message").setMaxLength(2000)
                         .setDescription(
-                            "The main message/description for the ticket panel.",
+                            "Short introduction above the three ticket categories.",
                         )
                         .setRequired(true),
                 )
                 .addStringOption((option) =>
                     option
-                        .setName("button_label")
+                        .setName("button_label").setMaxLength(80)
                         .setDescription(
-                            "The label for the ticket creation button (default: Create Ticket)",
+                            "Placeholder for the ticket dropdown (default: Choose a category…)",
                         )
                         .setRequired(false),
                 )
@@ -129,32 +130,18 @@ export default {
             const categoryChannel = interaction.options.getChannel("category");
             const closedCategoryChannel = interaction.options.getChannel("closed_category");
             const staffRole = interaction.options.getRole("staff_role");
-const panelMessage = interaction.options.getString("panel_message") || "Click the button below to create a support ticket.";
-            const buttonLabel =
-                interaction.options.getString("button_label") ||
-"Create Ticket";
+            if (staffRole?.id === interaction.guildId) {
+                return replyUserError(interaction, { type: ErrorTypes.PERMISSION, message: 'Select a private staff role instead of @everyone.' });
+            }
+            const intro = interaction.options.getString('panel_message')?.trim().slice(0, 2000) || DEFAULT_INTRO;
+            const placeholder = interaction.options.getString('button_label')?.trim().slice(0, 80) || DEFAULT_PLACEHOLDER;
             const maxTicketsPerUser = interaction.options.getInteger("max_tickets_per_user") || 3;
-const dmOnClose = interaction.options.getBoolean("dm_on_close") !== false;
-
-            const setupEmbed = createEmbed({ 
-                title: "Support Tickets", 
-description: panelMessage,
-                color: getColor('info')
-            });
-
-            const ticketButton = new ActionRowBuilder().addComponents(
-                new ButtonBuilder()
-                    .setCustomId("create_ticket")
-.setLabel(buttonLabel)
-                    .setStyle(ButtonStyle.Primary)
-                    .setEmoji("📩"),
-            );
+            const dmOnClose = interaction.options.getBoolean("dm_on_close") !== false;
 
             try {
-                const sentPanel = await panelChannel.send({
-                    embeds: [setupEmbed],
-                    components: [ticketButton],
-                });
+                const sentPanel = await panelChannel.send(buildTicketPanel({
+                    ticketMenuIntro: intro, ticketMenuPlaceholder: placeholder,
+                }));
 
                 if (client.db && interaction.guildId) {
                     const currentConfig = existingConfig;
@@ -163,8 +150,8 @@ description: panelMessage,
                     currentConfig.ticketStaffRoleId = staffRole ? staffRole.id : null;
                     currentConfig.ticketPanelChannelId = panelChannel.id;
                     currentConfig.ticketPanelMessageId = sentPanel?.id || null;
-                    currentConfig.ticketPanelMessage = panelMessage;
-                    currentConfig.ticketButtonLabel = buttonLabel;
+                    currentConfig.ticketMenuIntro = intro;
+                    currentConfig.ticketMenuPlaceholder = placeholder;
                     currentConfig.maxTicketsPerUser = maxTicketsPerUser;
                     currentConfig.dmOnClose = dmOnClose;
 
@@ -186,17 +173,17 @@ description: panelMessage,
                 let successMessage = `The ticket creation panel has been sent to ${panelChannel}.`;
                 
                 if (categoryChannel) {
-                    successMessage += `New tickets will be created in the **${categoryChannel.name}** category.`;
+                    successMessage += `\nNew tickets will be created in the **${categoryChannel.name}** category.`;
                 } else {
-                    successMessage += 'New tickets will be created in a new "Tickets" category.';
+                    successMessage += '\nNew tickets will be created in a new "Tickets" category.';
                 }
                 
                 if (closedCategoryChannel) {
-                    successMessage += `Closed tickets will be moved to **${closedCategoryChannel.name}**.`;
+                    successMessage += `\nClosed tickets will be moved to **${closedCategoryChannel.name}**.`;
                 }
                 
                 if (staffRole) {
-                    successMessage += `**${staffRole.name}** role will have access to tickets.`;
+                    successMessage += `\n**${staffRole.name}** role will have access to tickets.`;
                 }
                 
                 successMessage += `\n\n**Max Tickets Per User:** ${maxTicketsPerUser}\n**DM on Close:** ${dmOnClose ? 'Enabled' : 'Disabled'}`;
